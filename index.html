@@ -49,7 +49,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 .lgs{display:inline-flex;gap:6px}
 .lg{font-weight:600;padding:9px 12px;border-radius:10px;border:2px solid var(--line);background:transparent;color:var(--fg)}
 .lg.act{border-color:var(--accent);background:var(--accent);color:var(--surface)}
-.src select{font:inherit;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg)}
+.seg.from-vi .en::before{content:"🇻🇳 "}.seg.from-en .en::before{content:"🇬🇧 "}
 .seg.speaking .vi,.seg.speaking .en{text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:4px}
 /* phone: big tap targets, controls in one compact block, feed gets most of the height */
 @media (max-width:600px){
@@ -69,16 +69,14 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 <div class="bar" id="bar">
   <h1>Room Captions</h1>
   <button id="go" type="button">▶ Bắt đầu nghe / Start</button>
-  <span class="lgs"><button id="say-vi" class="lg" type="button" aria-pressed="false" title="Đọc to bản tiếng Việt — nên đeo tai nghe">🔊 Nghe tiếng Việt</button><button id="say-en" class="lg" type="button" aria-pressed="false">🔊 Nghe tiếng Anh</button></span>
-  <label class="st src">Người nói dùng: <select id="src"><option value="en">English</option><option value="vi">Tiếng Việt</option></select></label>
-  <button id="help" type="button" title="Báo Claude ưu tiên gợi ý ngay">🙋 Cần gợi ý / Help me</button>
+  <span class="lgs"><button id="say-vi" class="lg" type="button" aria-pressed="false" title="Đọc to bản tiếng Việt — nên đeo tai nghe">🔊 Nghe tiếng Việt</button><button id="say-en" class="lg" type="button" aria-pressed="false">🔊 Nghe tiếng Anh</button></span>  <button id="help" type="button" title="Báo Claude ưu tiên gợi ý ngay">🙋 Cần gợi ý / Help me</button>
   <button id="me" class="lg" type="button" title="Tên của bạn (để bật gợi ý khi có người gọi tên)">⚙︎ Tên</button>
   <span class="st" id="st"><span class="dot"></span>Chưa bật / Off</span>
   <span class="st" id="mt">Dịch máy: đang kiểm tra…</span>
   <span class="st" id="cl">🤖 Claude: chưa theo dõi — nhắn “theo dõi” trong chat</span>
 </div>
 <main>
-  <section class="pane" id="feed"><h2 id="feedh">Live · English → Tiếng Việt (dịch máy, tức thì)</h2><div id="segs"></div><div class="seg interim" id="int"><p class="en"></p><p class="vi"></p></div></section>
+  <section class="pane" id="feed"><h2 id="feedh">Live · English ⇄ Tiếng Việt (tự nhận ngôn ngữ, dịch tức thì)</h2><div id="segs"></div><div class="seg interim" id="int"><p class="en"></p><p class="vi"></p></div></section>
   <section class="pane" id="side">
     <h2>Câu luôn dùng được</h2>
     <div class="chips" id="pins"></div>
@@ -96,29 +94,31 @@ const status=t=>{st.innerHTML='<span class="dot"></span>'+t};
 const down=()=>{feed.scrollTop=1e9};
 
 // ---------- layer 1: on-device machine translation (Chrome Translator API, nothing leaves the Mac) ----------
-// MODE "en": hear English, show Vietnamese. MODE "vi": hear Vietnamese, show English.
-let MODE=(()=>{try{return localStorage.getItem("rc_lang")||"en"}catch(e){return"en"}})();
+// One recogniser hears the whole room; Chrome returns Vietnamese words (with accents) when people speak Vietnamese.
+// Each sentence's language is detected from its text, then translated to the other language.
+const MODE="en"; // recogniser setting only
+const VN=/[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i;
+const detect=x=>VN.test(x)?"vi":"en";
 const PAIR=m=>m==="vi"?{sourceLanguage:"vi",targetLanguage:"en"}:{sourceLanguage:"en",targetLanguage:"vi"};
 const DIR=m=>m==="vi"?"VI→EN":"EN→VI";
 const TR={},TRP={};let trState="none";
 async function checkMT(){
-  if(!("Translator" in self)){mt.textContent="Dịch: Google Dịch (online) "+DIR(MODE);trState="unsupported";return}
-  try{const a=await Translator.availability(PAIR(MODE));
-    trState=a;mt.textContent=a==="available"?"Dịch máy "+DIR(MODE)+": sẵn sàng":a==="unavailable"?"Dịch máy: không có gói "+DIR(MODE):"Dịch máy: bấm Start để tải gói "+DIR(MODE);
-    if(a==="available")initMT(); // pack already on disk: no click needed
+  if(!("Translator" in self)){mt.textContent="Dịch: Google Dịch (online) EN⇄VI";trState="unsupported";return}
+  try{const a=await Translator.availability(PAIR("en")),b=await Translator.availability(PAIR("vi"));
+    trState=a;mt.textContent=(a==="available"&&b==="available")?"Dịch máy EN⇄VI: sẵn sàng":(a==="unavailable"||b==="unavailable")?"Dịch máy: thiếu gói EN⇄VI":"Dịch máy: bấm Start để tải gói EN⇄VI";
+    if(a==="available")initMT("en");if(b==="available")initMT("vi"); // packs already on disk: no click needed
   }catch(e){mt.textContent="Dịch máy lỗi: "+e.message}
 }
 function initMT(m=MODE){ // a click is needed only when the language pack must download
   if(TRP[m]||!("Translator" in self))return TRP[m];
   TRP[m]=Translator.create({...PAIR(m),monitor(x){x.addEventListener("downloadprogress",e=>{mt.textContent="Đang tải gói "+DIR(m)+"… "+Math.round(e.loaded*100)+"%"})}})
-   .then(t=>{TR[m]=t;if(m===MODE)mt.textContent="Dịch máy "+DIR(m)+": đang chạy";return t})
+   .then(t=>{TR[m]=t;mt.textContent="Dịch máy "+(TR.en&&TR.vi?"EN⇄VI":DIR(m))+": đang chạy";return t})
    .catch(e=>{delete TRP[m];mt.textContent="Dịch máy "+DIR(m)+" lỗi: "+e.message;return null});
   return TRP[m];
 }
-const VN=/[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i; // Vietnamese heard in English mode: show as-is
 // phones (iPhone Safari) have no on-device translator: send the sentence to Google Translate instead (POST, so the text is not in the URL)
 async function gtx(text,m){const p=PAIR(m);const r=await fetch("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl="+p.sourceLanguage+"&tl="+p.targetLanguage,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded;charset=UTF-8"},body:"q="+encodeURIComponent(text)});const j=await r.json();return j[0].map(s=>s[0]).join("")}
-async function vi(text,m=MODE){if(!text)return"";if(m==="en"&&VN.test(text))return"(tiếng Việt) "+text;
+async function vi(text,m=detect(text)){if(!text)return""; // m = language of the text; returns it in the other language
   if(!("Translator" in self)){try{return await gtx(text,m)}catch(e){return""}}const t=TR[m]||(TRP[m]?await TRP[m]:null);if(!t)return"";try{return await t.translate(text)}catch(e){return""}}
 
 // ---------- layer 2: instant keyword suggestions ----------
@@ -156,12 +156,12 @@ let rec=null;
 let spoken=[];const words=s=>s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu,"").split(/\s+/).filter(Boolean);
 function isEcho(x){const w=words(x);if(w.length<3)return false;const now=Date.now();spoken=spoken.filter(s=>now-s.t<15000);
   return spoken.some(s=>{const set=new Set(s.w);return w.filter(z=>set.has(z)).length/w.length>=0.7})}
-function addSeg(x){if(isEcho(x))return;const n=__E.length,m=MODE;const e={t:Date.now(),x,vi:"",m};__E.push(e);
-  const d=document.createElement("div");d.className="seg";d.id="s"+n;d.innerHTML='<p class="en"></p><p class="vi"></p>';
+function addSeg(x){if(isEcho(x))return;const n=__E.length,m=detect(x);const e={t:Date.now(),x,vi:"",m};__E.push(e);
+  const d=document.createElement("div");d.className="seg from-"+m;d.id="s"+n;d.innerHTML='<p class="en"></p><p class="vi"></p>';
   d.children[0].textContent=x;segs.appendChild(d);if(m==="en")quick(x);down();
   vi(x,m).then(v=>{e.vi=v;d.children[1].textContent=v;if(m==="vi"&&v)quick(v);down();save();sayFor(e,d)});}
 let itok=0,itimer=null;
-function setInterim(x){__interim=x;intEl.children[0].textContent=x;if(x&&MODE==="en")quick(x);
+function setInterim(x){__interim=x;intEl.children[0].textContent=x;if(x&&detect(x)==="en")quick(x);
   clearTimeout(itimer);if(!x){intEl.children[1].textContent="";return}
   const my=++itok;itimer=setTimeout(()=>vi(x).then(v=>{if(my===itok)intEl.children[1].textContent=v}),("Translator" in self)?250:700);down();}
 const LANG=m=>m==="vi"?"vi-VN":"en-AU";
@@ -178,24 +178,18 @@ function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);if(/[?&]tes
 // keep the phone screen awake while listening (iPhone stops the mic when it locks)
 let wake=null;async function keepAwake(){try{if(__on&&"wakeLock" in navigator&&!wake){wake=await navigator.wakeLock.request("screen");wake.addEventListener("release",()=>{wake=null})}}catch(e){}}
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){keepAwake();if(__on)restart()}});
-function startListening(){initMT();rec=rec||make();__on=true;__err="";__last=Date.now();ls("rc_on","1");restart();keepAwake();
+function startListening(){initMT("en");initMT("vi");rec=rec||make();__on=true;__err="";__last=Date.now();ls("rc_on","1");restart();keepAwake();
  go.textContent="■ Dừng / Stop";go.classList.add("on");bar.classList.add("on-air");status("Đang nghe / Listening");}
 setInterval(()=>{if(__on&&rec&&Date.now()-__last>25000){__last=Date.now();try{rec.stop()}catch(x){}}},5000); // watchdog: stop() keeps interim, onend restarts
 go.onclick=async()=>{
  if(!SR){status("Trình duyệt không hỗ trợ — dùng Chrome");return}
  if(__on){__on=false;ls("rc_on","0");try{rec.stop()}catch(x){}try{wake&&wake.release()}catch(x){}go.textContent="▶ Bắt đầu nghe / Start";go.classList.remove("on");bar.classList.remove("on-air");status("Đã tạm dừng / Paused");return}
  startListening();};
-// speaker-language selector: switching only re-points the recogniser; listening stays on
-function paintMode(){$("src").value=MODE;
-  $("feedh").textContent=MODE==="vi"?"Live · Tiếng Việt → English (dịch máy, tức thì)":"Live · English → Tiếng Việt (dịch máy, tức thì)";}
-function setMode(m){if(m===MODE)return;MODE=m;ls("rc_lang",m);paintMode();checkMT();initMT();
-  if(rec){rec.lang=LANG(m);if(__on){try{rec.stop()}catch(x){}}}} // onend restarts at once with the new language
 personal();
 $("me").onclick=()=>{const v=prompt("Tên của bạn — thêm cách người khác hay gọi, cách nhau bằng dấu phẩy (vd: Linh, Lynn):",ls("rc_name")||"");if(v!==null){try{localStorage.setItem("rc_name",v)}catch(e){}personal()}};
 // Claude can only reach the Mac copy; on the phone hide the Claude-only controls
 const LOCAL=/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 if(!LOCAL){$("help").hidden=true;$("cl").hidden=true}
-$("src").onchange=e=>setMode(e.target.value);paintMode();
 
 // ---------- read aloud: she hears every sentence in Vietnamese or English (earphones, so the mic doesn't hear it) ----------
 let SAY=ls("rc_say")||"off";const synth=window.speechSynthesis;
@@ -223,7 +217,7 @@ setInterval(()=>{const on=Date.now()-__poll<30000;$("cl").textContent=on?"🤖 C
 window.__new=()=>{__poll=Date.now();const fresh=__E.slice(__sent).map(e=>e.x).join(" ");const from=__sent;__sent=__E.length;
  if(fresh)__log.push([++__seq,fresh]);
  const help=__flag?" HELP:"+Math.round((Date.now()-__flag)/1000)+"s":"";
- return "#"+__seq+" seg:"+from+"-"+__E.length+" on:"+__on+" lang:"+MODE+" mt:"+(TR[MODE]?"on":trState)+" err:"+(__err||"-")+help+"\nNEW: "+(fresh||"-")+"\nNOW: "+(__interim||"-");};
+ return "#"+__seq+" seg:"+from+"-"+__E.length+" on:"+__on+" mt:"+(TR.en&&TR.vi?"on":trState)+" err:"+(__err||"-")+help+"\nNEW: "+(fresh||"-")+"\nNOW: "+(__interim||"-");};
 // __ans(en,vi): Claude suggestion card. Clears the Help flag.
 window.__ans=(en,v)=>{card("c","🤖 Claude",en,v);__flag=0;const h=$("help");h.classList.remove("sent");h.textContent="🙋 Cần gợi ý / Help me";return"ok"};
 // __fix(i,text): Claude correction under segment i (or the latest when i<0)
