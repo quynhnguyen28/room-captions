@@ -49,6 +49,8 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 .lgs{display:inline-flex;gap:6px}
 .lg{font-weight:600;padding:9px 12px;border-radius:10px;border:2px solid var(--line);background:transparent;color:var(--fg)}
 .lg.act{border-color:var(--accent);background:var(--accent);color:var(--surface)}
+.src select{font:inherit;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg)}
+.seg.speaking .vi,.seg.speaking .en{text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:4px}
 /* phone: big tap targets, controls in one compact block, feed gets most of the height */
 @media (max-width:600px){
  .bar{padding:8px 12px;gap:8px}.bar h1{display:none}
@@ -67,7 +69,8 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 <div class="bar" id="bar">
   <h1>Room Captions</h1>
   <button id="go" type="button">▶ Bắt đầu nghe / Start</button>
-  <span class="lgs"><button id="lang-en" class="lg" type="button">🇬🇧 Nghe tiếng Anh</button><button id="lang-vi" class="lg" type="button">🇻🇳 Nghe tiếng Việt</button></span>
+  <span class="lgs"><button id="say-vi" class="lg" type="button" aria-pressed="false" title="Đọc to bản tiếng Việt — nên đeo tai nghe">🔊 Nghe tiếng Việt</button><button id="say-en" class="lg" type="button" aria-pressed="false">🔊 Nghe tiếng Anh</button></span>
+  <label class="st src">Người nói dùng: <select id="src"><option value="en">English</option><option value="vi">Tiếng Việt</option></select></label>
   <button id="help" type="button" title="Báo Claude ưu tiên gợi ý ngay">🙋 Cần gợi ý / Help me</button>
   <button id="me" class="lg" type="button" title="Tên của bạn (để bật gợi ý khi có người gọi tên)">⚙︎ Tên</button>
   <span class="st" id="st"><span class="dot"></span>Chưa bật / Off</span>
@@ -149,10 +152,14 @@ function quick(text){const now=Date.now();
 
 // ---------- speech ----------
 let rec=null;
-function addSeg(x){const n=__E.length,m=MODE;const e={t:Date.now(),x,vi:"",m};__E.push(e);
+// echo guard: if the mic picks up our own read-aloud (no earphones), don't caption it again
+let spoken=[];const words=s=>s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu,"").split(/\s+/).filter(Boolean);
+function isEcho(x){const w=words(x);if(w.length<3)return false;const now=Date.now();spoken=spoken.filter(s=>now-s.t<15000);
+  return spoken.some(s=>{const set=new Set(s.w);return w.filter(z=>set.has(z)).length/w.length>=0.7})}
+function addSeg(x){if(isEcho(x))return;const n=__E.length,m=MODE;const e={t:Date.now(),x,vi:"",m};__E.push(e);
   const d=document.createElement("div");d.className="seg";d.id="s"+n;d.innerHTML='<p class="en"></p><p class="vi"></p>';
   d.children[0].textContent=x;segs.appendChild(d);if(m==="en")quick(x);down();
-  vi(x,m).then(v=>{e.vi=v;d.children[1].textContent=v;if(m==="vi"&&v)quick(v);down();save()});}
+  vi(x,m).then(v=>{e.vi=v;d.children[1].textContent=v;if(m==="vi"&&v)quick(v);down();save();sayFor(e,d)});}
 let itok=0,itimer=null;
 function setInterim(x){__interim=x;intEl.children[0].textContent=x;if(x&&MODE==="en")quick(x);
   clearTimeout(itimer);if(!x){intEl.children[1].textContent="";return}
@@ -178,8 +185,8 @@ go.onclick=async()=>{
  if(!SR){status("Trình duyệt không hỗ trợ — dùng Chrome");return}
  if(__on){__on=false;ls("rc_on","0");try{rec.stop()}catch(x){}try{wake&&wake.release()}catch(x){}go.textContent="▶ Bắt đầu nghe / Start";go.classList.remove("on");bar.classList.remove("on-air");status("Đã tạm dừng / Paused");return}
  startListening();};
-// language buttons: switching only re-points the recogniser; listening stays on
-function paintMode(){$("lang-en").classList.toggle("act",MODE==="en");$("lang-vi").classList.toggle("act",MODE==="vi");
+// speaker-language selector: switching only re-points the recogniser; listening stays on
+function paintMode(){$("src").value=MODE;
   $("feedh").textContent=MODE==="vi"?"Live · Tiếng Việt → English (dịch máy, tức thì)":"Live · English → Tiếng Việt (dịch máy, tức thì)";}
 function setMode(m){if(m===MODE)return;MODE=m;ls("rc_lang",m);paintMode();checkMT();initMT();
   if(rec){rec.lang=LANG(m);if(__on){try{rec.stop()}catch(x){}}}} // onend restarts at once with the new language
@@ -188,7 +195,23 @@ $("me").onclick=()=>{const v=prompt("Tên của bạn — thêm cách người k
 // Claude can only reach the Mac copy; on the phone hide the Claude-only controls
 const LOCAL=/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 if(!LOCAL){$("help").hidden=true;$("cl").hidden=true}
-$("lang-en").onclick=()=>setMode("en");$("lang-vi").onclick=()=>setMode("vi");paintMode();
+$("src").onchange=e=>setMode(e.target.value);paintMode();
+
+// ---------- read aloud: she hears every sentence in Vietnamese or English (earphones, so the mic doesn't hear it) ----------
+let SAY=ls("rc_say")||"off";const synth=window.speechSynthesis;
+const VOICE=l=>{const vs=synth?synth.getVoices():[];return vs.find(v=>v.lang.replace("_","-").toLowerCase().startsWith(l))||null};
+function paintSay(){["vi","en"].forEach(l=>{const b=$("say-"+l);const on=SAY===l;b.classList.toggle("act",on);b.setAttribute("aria-pressed",on);b.textContent=(on?"🔊 Đang đọc ":"🔊 Nghe ")+(l==="vi"?"tiếng Việt":"tiếng Anh")})}
+function speak(text,l,el){if(!synth||!text)return;
+  if(synth.pending&&synth.speaking){synth.cancel()} // never fall behind the room: drop the backlog, read the newest
+  text=text.replace(/^\(tiếng Việt\) /,"");spoken.push({t:Date.now(),w:words(text)});
+  const u=new SpeechSynthesisUtterance(text);u.lang=l==="vi"?"vi-VN":"en-AU";const v=VOICE(l);if(v)u.voice=v;u.rate=l==="vi"?1.1:1.0;
+  if(el){u.onstart=()=>el.classList.add("speaking");u.onend=u.onerror=()=>el.classList.remove("speaking")}
+  synth.speak(u);}
+function sayFor(e,el){if(SAY==="off")return;const t=SAY===e.m?e.x:e.vi;speak(t,SAY,el)} // same language as the speaker = read the original
+function setSay(l){SAY=SAY===l?"off":l;ls("rc_say",SAY);paintSay();if(!synth)return;synth.cancel();
+  if(SAY!=="off")speak(SAY==="vi"?"Đã bật đọc tiếng Việt":"English read-aloud is on",SAY);} // first speak inside the tap unlocks audio on iPhone
+$("say-vi").onclick=()=>setSay("vi");$("say-en").onclick=()=>setSay("en");paintSay();
+if(synth)synth.onvoiceschanged=()=>{};
 $("help").onclick=()=>{__flag=Date.now();$("help").classList.add("sent");$("help").textContent="🙋 Đã báo Claude…";};
 
 // ---------- layer 3: Claude ----------
