@@ -206,7 +206,9 @@ function speak(text,l,el){if(!synth||!text)return;
   text=text.replace(/^\(tiếng Việt\) /,"");spoken.push({t:Date.now(),w:words(text)});
   const u=new SpeechSynthesisUtterance(text);u.lang=l==="vi"?"vi-VN":"en-AU";const v=VOICE(l);if(v)u.voice=v;u.rate=l==="vi"?1.1:1.0;
   if(el){u.onstart=()=>el.classList.add("speaking");u.onend=u.onerror=()=>el.classList.remove("speaking")}
-  synth.speak(u);}
+  ttsStart=Date.now();synth.speak(u);}
+// Chrome sometimes hangs mid-utterance (speaking=true, no sound): reset it so the next sentence plays
+let ttsStart=0;setInterval(()=>{if(synth&&synth.speaking&&Date.now()-ttsStart>12000)synth.cancel()},2000);
 function sayFor(e,el){if(SAY==="off")return;const t=SAY===e.m?e.x:e.vi;speak(t,SAY,el)} // same language as the speaker = read the original
 function setSay(l){SAY=SAY===l?"off":l;ls("rc_say",SAY);paintSay();if(!synth)return;synth.cancel();
   if(SAY!=="off")speak(SAY==="vi"?"Đã bật đọc tiếng Việt":"English read-aloud is on",SAY);} // first speak inside the tap unlocks audio on iPhone
